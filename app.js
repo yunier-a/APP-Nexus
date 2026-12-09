@@ -14,6 +14,8 @@
       authError: "",
       authDraft: { name: "", email: "" },
       authUser: null,
+      profileStats: null,
+      studioData: null,
       darkMode: false,
       aiModeration: true,
       twoFactorEnabled: false,
@@ -122,11 +124,10 @@
     };
 
     const PERSISTED_KEYS = [
-      "screen", "authUser", "darkMode", "aiModeration", "twoFactorEnabled", "privacyMessages", "privacyStories",
+      "screen", "darkMode", "aiModeration", "twoFactorEnabled", "privacyMessages", "privacyStories",
       "studioTab", "notifTab", "profileTab", "followingAria", "exploreCategory",
       "exploreQuery", "msgQuery", "createFormat", "createFilter", "createCaption", "createImage",
-      "joinedStage", "giftsSent", "liveTitle", "callMuted", "callSpeaker", "callVideoOff", "callAiEffect",
-      "posts", "liveChat", "chats", "notifications", "exploreItems"
+      "callMuted", "callSpeaker", "callVideoOff", "callAiEffect"
     ];
 
     function persistState() {
@@ -177,8 +178,40 @@
     restoreState();
 
     let callTimerId = null;
+    let livePollId = null;
+    let activeCallId = null;
+    let userSearchRequest = 0;
+    let searchedUsers = [];
     let revChart = null;
     let donutChart = null;
+
+    function mapAsset(value) {
+      if (typeof value !== "string" || !value.startsWith("asset:")) return value;
+      return IMG[value.slice(6)] || IMG.aria;
+    }
+
+    function mapPostFromApi(post) {
+      return { ...post, image: mapAsset(post.image), avatar: mapAsset(post.avatar) };
+    }
+
+    async function loadRemoteData() {
+      const data = await nexusApi.get("/bootstrap");
+      state.authUser = { ...data.user, avatar: mapAsset(data.user.avatar) };
+      state.posts = data.posts.map(mapPostFromApi);
+      state.notifications = data.notifications.map(item => ({
+        ...item,
+        avatar: mapAsset(item.avatar),
+        thumb: mapAsset(item.thumb)
+      }));
+      state.chats = data.chats.map(chat => ({ ...chat, avatar: mapAsset(chat.avatar) }));
+      state.liveChat = data.live.messages.map(message => ({ ...message, avatar: mapAsset(message.avatar) }));
+      state.liveTitle = data.live.title;
+      state.giftsSent = data.live.giftsSent;
+      state.joinedStage = data.live.joinedStage;
+      Object.assign(state, data.preferences);
+      state.profileStats = (await nexusApi.get("/profile/me")).profile;
+      persistState();
+    }
 
     function showToast(msg) {
       const el = document.getElementById("toastEl");
@@ -192,12 +225,19 @@
       }, 2200);
     }
 
-    function toggleTheme(forceDark) {
+    async function toggleTheme(forceDark) {
       state.darkMode = typeof forceDark === "boolean" ? forceDark : !state.darkMode;
       document.documentElement.classList.toggle("dark", state.darkMode);
-      try { localStorage.setItem("nexus_dark", state.darkMode ? "1" : "0"); } catch (e) {}
       persistState();
       render();
+      if (state.authUser) {
+        try {
+          const result = await nexusApi.patch("/preferences", { darkMode: state.darkMode });
+          Object.assign(state, result.preferences);
+        } catch (error) {
+          showToast(error.message);
+        }
+      }
     }
 
     function navigate(screenId) {
@@ -215,6 +255,27 @@
       persistState();
       render();
       document.getElementById("screenRoot").scrollTop = 0;
+      if (livePollId && screenId !== "live") {
+        clearInterval(livePollId);
+        livePollId = null;
+      }
+      if (screenId === "studio") loadStudioData();
+      if (screenId === "live") refreshLiveRoom();
+      if (screenId === "notifications") markNotificationsRead();
+    }
+
+    async function markNotificationsRead() {
+      const unread = state.notifications.filter(item => item.unread);
+      if (!unread.length) return;
+      try {
+        await Promise.all(unread.map(item =>
+          nexusApi.post(`/notifications/${encodeURIComponent(item.id)}/read`)
+        ));
+        unread.forEach(item => { item.unread = false; });
+        render();
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
     function closeModal() {
@@ -276,18 +337,22 @@
       lucide.createIcons();
     }
 
-    function submitComment(e, postId) {
+    async function submitComment(e, postId) {
       e.preventDefault();
       const input = document.getElementById("commentInput");
       const val = input.value.trim();
       if (!val) return;
       const post = state.posts.find(p => p.id === postId);
       if (!post) return;
-      post.comments.push({ user: "Tú", text: val.slice(0, 500) });
-      persistState();
-      openCommentsModal(postId);
-      renderFeedOnlyCounts();
-      showToast("Comentario publicado");
+      try {
+        const result = await nexusApi.post(`/posts/${encodeURIComponent(postId)}/comments`, { text: val });
+        post.comments.push(result.comment);
+        openCommentsModal(postId);
+        renderFeedOnlyCounts();
+        showToast("Comentario publicado");
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
     function renderFeedOnlyCounts() {
@@ -298,7 +363,7 @@
       const chat = state.chats.find(c => c.id === chatId);
       if (!chat) return;
       chat.unread = 0;
-      persistState();
+      nexusApi.post(`/chats/${encodeURIComponent(chatId)}/read`).catch(error => showToast(error.message));
       const overlay = document.getElementById("modalOverlay");
       const card = document.getElementById("modalCard");
       overlay.classList.remove("hidden");
@@ -312,8 +377,8 @@
             </div>
           </div>
           <div class="flex items-center gap-1.5">
-            <button type="button" onclick="startCall('${chat.name}', '${chat.avatar}', 'voice-call')" class="p-2 rounded-full muted-bg text-main hover:opacity-80"><i data-lucide="phone" class="w-4 h-4"></i></button>
-            <button type="button" onclick="startCall('${chat.name}', '${chat.avatar}', 'video-call')" class="p-2 rounded-full muted-bg text-main hover:opacity-80"><i data-lucide="video" class="w-4 h-4"></i></button>
+            <button type="button" onclick="startCallForChat('${escapeHtml(chat.id)}', 'voice-call')" class="p-2 rounded-full muted-bg text-main hover:opacity-80"><i data-lucide="phone" class="w-4 h-4"></i></button>
+            <button type="button" onclick="startCallForChat('${escapeHtml(chat.id)}', 'video-call')" class="p-2 rounded-full muted-bg text-main hover:opacity-80"><i data-lucide="video" class="w-4 h-4"></i></button>
             <button type="button" onclick="closeModal()" class="p-2 rounded-full muted-bg text-sub"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
         </div>
@@ -326,7 +391,7 @@
             </div>
           `).join("")}
         </div>
-        <form onsubmit="sendChatMessage(event, '${chat.id}')" class="flex gap-2 pt-2 border-t border-[var(--border-card)]">
+        <form onsubmit="sendChatMessage(event, '${escapeHtml(chat.id)}')" class="flex gap-2 pt-2 border-t border-[var(--border-card)]">
           <input id="chatMsgInput" type="text" placeholder="Escribe un mensaje..." class="flex-1 text-xs px-3.5 py-2.5 rounded-full muted-bg text-main outline-none" required />
           <button type="submit" class="px-4 py-2 rounded-full brand-gradient text-white text-xs font-semibold">Enviar</button>
         </form>
@@ -334,28 +399,121 @@
       lucide.createIcons();
     }
 
-    function sendChatMessage(e, chatId) {
+    function openNewChatModal() {
+      const overlay = document.getElementById("modalOverlay");
+      const card = document.getElementById("modalCard");
+      overlay.classList.remove("hidden");
+      card.innerHTML = `
+        <div class="flex items-center justify-between pb-3 border-b border-[var(--border-card)]">
+          <h3 class="font-bold text-sm text-main">Nuevo mensaje</h3>
+          <button type="button" onclick="closeModal()" class="p-1 rounded-full muted-bg text-sub"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <label class="block text-xs text-sub mt-3">
+          Buscar personas
+          <input id="newChatSearch" type="search" autocomplete="off" oninput="searchUsers(this.value)" placeholder="Nombre o correo..." class="mt-1.5 w-full px-3.5 py-3 rounded-xl muted-bg text-main outline-none" />
+        </label>
+        <div id="newChatResults" class="flex-1 overflow-y-auto py-3 text-xs text-sub">Escribe al menos 2 caracteres.</div>
+      `;
+      lucide.createIcons();
+      document.getElementById("newChatSearch").focus();
+    }
+
+    async function searchUsers(value) {
+      const query = value.trim();
+      const results = document.getElementById("newChatResults");
+      const requestId = ++userSearchRequest;
+      if (!results) return;
+      if (query.length < 2) {
+        searchedUsers = [];
+        results.textContent = "Escribe al menos 2 caracteres.";
+        return;
+      }
+      results.textContent = "Buscando...";
+      try {
+        const response = await nexusApi.get(`/users?q=${encodeURIComponent(query)}`);
+        if (requestId !== userSearchRequest || !document.getElementById("newChatResults")) return;
+        searchedUsers = response.users;
+        if (!response.users.length) {
+          results.textContent = "No encontramos cuentas con esa búsqueda.";
+          return;
+        }
+        results.innerHTML = response.users.map(user => `
+          <button type="button" onclick="openConversation('${user.id}')" class="w-full flex items-center gap-3 p-2.5 rounded-xl hover:muted-bg text-left">
+            <img src="${mapAsset(user.avatar)}" alt="" class="w-10 h-10 rounded-full object-cover" />
+            <span class="min-w-0">
+              <span class="block font-semibold text-main">${escapeHtml(user.name)}</span>
+              <span class="block text-sub truncate">${escapeHtml(user.email)}</span>
+            </span>
+          </button>
+        `).join("");
+      } catch (error) {
+        if (requestId === userSearchRequest) results.textContent = error.message;
+      }
+    }
+
+    function openConversation(userId) {
+      let chat = state.chats.find(item => item.id === userId);
+      if (!chat) {
+        const user = searchedUsers.find(item => item.id === userId);
+        if (!user) return;
+        chat = { ...user, avatar: mapAsset(user.avatar), online: false, preview: "", time: "", unread: 0, history: [] };
+        state.chats.unshift(chat);
+      }
+      closeModal();
+      openChatModal(chat.id);
+    }
+
+    async function sendChatMessage(e, chatId) {
       e.preventDefault();
       const input = document.getElementById("chatMsgInput");
       const val = input.value.trim();
       if (!val) return;
       const chat = state.chats.find(c => c.id === chatId);
       if (chat) {
-        chat.history.push({ from: "me", text: val });
-        chat.preview = "Tú: " + val;
-        chat.time = "Ahora";
-        persistState();
-        openChatModal(chatId);
+        try {
+          await nexusApi.post(`/chats/${encodeURIComponent(chatId)}/messages`, { text: val });
+          chat.history.push({ from: "me", text: val });
+          chat.preview = "Tú: " + val;
+          chat.time = "Ahora";
+          openChatModal(chatId);
+        } catch (error) {
+          showToast(error.message);
+        }
       }
     }
 
-    function startCall(name, avatar, type) {
+    function startCallForChat(chatId, type) {
+      const chat = state.chats.find(item => item.id === chatId);
+      if (!chat) return;
+      return startCall(chat.name, chat.avatar, type, chat.id);
+    }
+
+    async function startCall(name, avatar, type, recipientId) {
+      try {
+        const result = await nexusApi.post("/calls", { recipientId, callType: type });
+        activeCallId = result.callId;
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
       state.activeCallUser = { name, avatar };
       state.activeVideoUser = { name, avatar };
-      state.callSeconds = type === "voice-call" ? 268 : 725;
+      state.callSeconds = 0;
       state.callMuted = false;
       state.callVideoOff = false;
       navigate(type);
+    }
+
+    async function endCall() {
+      if (activeCallId) {
+        try {
+          await nexusApi.post(`/calls/${encodeURIComponent(activeCallId)}/end`);
+        } catch (error) {
+          showToast(error.message);
+        }
+        activeCallId = null;
+      }
+      navigate("messages");
     }
 
     function formatTimer(sec) {
@@ -368,14 +526,31 @@
       return n >= 1000 ? (n / 1000).toFixed(1).replace(".0", "") + "K" : String(n);
     }
 
-    function toggleLike(id) {
+    function formatPostTime(value) {
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return String(value || "");
+      const minutes = Math.round((date.getTime() - Date.now()) / 60000);
+      const formatter = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
+      if (Math.abs(minutes) < 60) return formatter.format(minutes, "minute");
+      const hours = Math.round(minutes / 60);
+      if (Math.abs(hours) < 24) return formatter.format(hours, "hour");
+      const days = Math.round(hours / 24);
+      if (Math.abs(days) < 7) return formatter.format(days, "day");
+      return date.toLocaleDateString("es");
+    }
+
+    async function toggleLike(id) {
       const p = state.posts.find(x => x.id === id);
       if (!p) return;
-      p.liked = !p.liked;
-      p.likes = Math.max(0, p.likes + (p.liked ? 1 : -1));
-      persistState();
-      showToast(p.liked ? "Me gusta añadido" : "Me gusta eliminado");
-      render();
+      try {
+        const result = await nexusApi.post(`/posts/${encodeURIComponent(id)}/like`);
+        p.liked = result.liked;
+        p.likes = result.likes;
+        showToast(p.liked ? "Me gusta añadido" : "Me gusta eliminado");
+        render();
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
     function showPostInFeed(postId) {
@@ -387,13 +562,17 @@
       });
     }
 
-    function toggleSave(id) {
+    async function toggleSave(id) {
       const p = state.posts.find(x => x.id === id);
       if (!p) return;
-      p.saved = !p.saved;
-      persistState();
-      showToast(p.saved ? "Guardado en tu perfil" : "Eliminado de guardados");
-      render();
+      try {
+        const result = await nexusApi.post(`/posts/${encodeURIComponent(id)}/save`);
+        p.saved = result.saved;
+        showToast(p.saved ? "Guardado en tu perfil" : "Eliminado de guardados");
+        render();
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
     async function sharePost(id) {
@@ -409,8 +588,13 @@
           showToast("Tu navegador no permite compartir ni copiar enlaces");
           return;
         }
-        post.shares += 1;
-        persistState();
+        try {
+          const result = await nexusApi.post(`/posts/${encodeURIComponent(id)}/share`);
+          post.shares = result.shares;
+        } catch (error) {
+          showToast(`Se compartió, pero no se pudo actualizar el contador: ${error.message}`);
+          return;
+        }
         showToast(navigator.share ? "Publicación compartida" : "Enlace copiado para compartir");
         render();
       } catch (error) {
@@ -432,70 +616,105 @@
       setTimeout(() => span.remove(), 1300);
     }
 
-    function sendLiveMsg(e) {
+    async function refreshLiveRoom() {
+      try {
+        const room = await nexusApi.get("/live");
+        state.liveTitle = room.title;
+        state.giftsSent = room.giftsSent;
+        state.joinedStage = room.joinedStage;
+        state.liveChat = room.messages.map(message => ({ ...message, avatar: mapAsset(message.avatar) }));
+        if (state.screen === "live") render();
+        if (!livePollId && state.screen === "live") {
+          livePollId = setInterval(() => {
+            if (state.screen === "live") refreshLiveRoom();
+          }, 5000);
+        }
+      } catch (error) {
+        showToast(error.message);
+      }
+    }
+
+    async function loadStudioData() {
+      try {
+        state.studioData = await nexusApi.get("/studio");
+        if (state.screen === "studio") render();
+      } catch (error) {
+        showToast(error.message);
+      }
+    }
+
+    async function sendLiveMsg(e) {
       e.preventDefault();
       const inp = document.getElementById("liveMsgInput");
       if (!inp || !inp.value.trim()) return;
-      state.liveChat.push({ user: "Tú", avatar: IMG.aria, text: inp.value.trim().slice(0, 240) });
-      if (state.liveChat.length > 6) state.liveChat.shift();
-      persistState();
-      render();
+      try {
+        await nexusApi.post("/live/messages", { text: inp.value.trim() });
+        await refreshLiveRoom();
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
-    function toggleLiveStage() {
-      state.joinedStage = !state.joinedStage;
-      persistState();
-      showToast(state.joinedStage ? "Te uniste al escenario de audio" : "Saliste del escenario");
-      render();
+    async function toggleLiveStage() {
+      try {
+        const result = await nexusApi.post("/live/stage");
+        state.joinedStage = result.joinedStage;
+        showToast(state.joinedStage ? "Te uniste al escenario de audio" : "Saliste del escenario");
+        render();
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
-    function sendLiveGift() {
-      state.giftsSent++;
-      persistState();
-      showToast("Regalo enviado al anfitrión");
-      render();
-      spawnFloatingReaction("💎");
+    async function sendLiveGift() {
+      try {
+        const result = await nexusApi.post("/live/gifts");
+        state.giftsSent = result.giftsSent;
+        showToast("Regalo enviado al anfitrión");
+        render();
+        spawnFloatingReaction("💎");
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
-    function publishNewPost() {
+    async function publishNewPost() {
       const caption = (document.getElementById("createCaptionInput")?.value || "").trim() || "Nuevo proyecto arquitectónico compartido desde NEXUS Studio ✨ #diseño";
       const format = state.createFormat;
       if (format === "Live") {
-        state.liveTitle = caption;
+        try {
+          await nexusApi.patch("/live", { title: caption });
+          state.liveTitle = caption;
+          state.createCaption = "";
+          state.createImage = null;
+          state.createFilter = "Original";
+          state.createFormat = "Post";
+          persistState();
+          navigate("live");
+          showToast("Tu sala en vivo está lista");
+        } catch (error) {
+          showToast(error.message);
+        }
+        return;
+      }
+
+      try {
+        const result = await nexusApi.post("/posts", {
+          text: caption,
+          format,
+          filter: state.createFilter,
+          imageData: state.createImage && state.createImage.startsWith("data:") ? state.createImage : undefined
+        });
+        state.posts.unshift(mapPostFromApi(result.post));
         state.createCaption = "";
         state.createImage = null;
         state.createFilter = "Original";
         state.createFormat = "Post";
-        persistState();
-        navigate("live");
-        showToast("Tu sala en vivo está lista");
-        return;
+        showToast(format === "Story" ? "Historia publicada" : "¡Publicación compartida en el Feed!");
+        navigate("feed");
+      } catch (error) {
+        showToast(error.message);
       }
-
-      state.posts.unshift({
-        id: "p" + Date.now(),
-        author: state.authUser?.name || "Aria Chen",
-        handle: state.authUser?.email ? "@" + state.authUser.email.split("@")[0] : "@ariachen",
-        verified: true,
-        avatar: state.authUser?.avatar || IMG.aria,
-        time: "Ahora mismo",
-        text: caption,
-        image: state.createImage || IMG.pavilion,
-        format,
-        filter: state.createFilter,
-        userCreated: true,
-        likes: 1,
-        liked: true,
-        comments: [],
-        shares: 0,
-        saved: false
-      });
-      state.createCaption = "";
-      state.createImage = null;
-      state.createFilter = "Original";
-      state.createFormat = "Post";
-      showToast(format === "Story" ? "Historia publicada" : "¡Publicación compartida en el Feed!");
-      navigate("feed");
     }
 
     function handleCreateImage(event) {
@@ -511,15 +730,6 @@
         event.target.value = "";
         return;
       }
-      const usedCharacters = state.posts
-        .filter(post => post.userCreated && post.image.startsWith("data:image/"))
-        .reduce((total, post) => total + post.image.length, 0);
-      if (usedCharacters + Math.ceil(file.size * 1.4) > 750 * 1024) {
-        showToast("Alcanzaste el límite de almacenamiento de imágenes locales");
-        event.target.value = "";
-        return;
-      }
-
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result !== "string") {
@@ -591,13 +801,13 @@
             <article id="post-${p.id}" class="card-bg border rounded-3xl overflow-hidden shadow-xs">
               <div class="p-3.5 flex items-center justify-between">
                 <button type="button" onclick="navigate('profile')" class="flex items-center gap-2.5 text-left">
-                  <img src="${p.avatar}" alt="${p.author}" class="w-10 h-10 rounded-full object-cover" />
+                  <img src="${p.avatar}" alt="${escapeHtml(p.author)}" class="w-10 h-10 rounded-full object-cover" />
                   <div>
                     <div class="flex items-center gap-1 font-bold text-sm text-main">
-                      <span>${p.author}</span>
+                      <span>${escapeHtml(p.author)}</span>
                       ${p.verified ? `<i data-lucide="badge-check" class="w-4 h-4 text-sky-500 fill-sky-500/15"></i>` : ""}
                     </div>
-                    <div class="text-[11px] text-sub">${p.time}</div>
+                    <div class="text-[11px] text-sub">${escapeHtml(formatPostTime(p.time))}</div>
                   </div>
                 </button>
                 <button type="button" onclick="navigate('settings')" class="p-1.5 text-sub hover:text-main"><i data-lucide="more-horizontal" class="w-4 h-4"></i></button>
@@ -684,7 +894,7 @@
           <div class="flex-1 relative space-y-2.5 overflow-y-auto mb-3 pr-8">
             ${state.liveChat.map(m => `
               <div class="flex items-start gap-2">
-                <img src="${m.avatar}" alt="${m.user}" class="w-6 h-6 rounded-full object-cover shrink-0 mt-0.5" />
+                <img src="${m.avatar}" alt="${escapeHtml(m.user)}" class="w-6 h-6 rounded-full object-cover shrink-0 mt-0.5" />
                 <div class="text-xs leading-snug">
                   <div class="font-bold text-main">${escapeHtml(m.user)}</div>
                   <div class="text-sub">${escapeHtml(m.text)}</div>
@@ -713,6 +923,7 @@
     }
 
     function renderStudio() {
+      const recentPosts = state.posts.filter(post => post.userId === state.authUser?.id).slice(0, 2);
       const tabs = [
         { id: "overview", label: "Resumen" },
         { id: "earnings", label: "Ingresos" },
@@ -722,10 +933,10 @@
         <div class="px-4 pt-4 space-y-3.5">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2.5">
-              <img src="${IMG.marcus}" alt="Alex Rivera" class="w-10 h-10 rounded-full object-cover" />
+              <img src="${state.authUser?.avatar || IMG.aria}" alt="${escapeHtml(state.authUser?.name || "Tu cuenta")}" class="w-10 h-10 rounded-full object-cover" />
               <div>
                 <h1 class="font-bold text-base text-main leading-tight">Creator Studio</h1>
-                <p class="text-[11px] text-sub">Alex Rivera · Pro Partner</p>
+                <p class="text-[11px] text-sub">${escapeHtml(state.authUser?.name || "Tu cuenta")}</p>
               </div>
             </div>
             <button type="button" onclick="navigate('settings')" class="p-2 rounded-xl card-bg border text-sub"><i data-lucide="settings" class="w-4 h-4"></i></button>
@@ -738,8 +949,8 @@
           </div>
 
           <div class="card-bg border rounded-3xl p-4 shadow-xs">
-            <div class="text-2xl font-extrabold text-main">$14,820.50</div>
-            <div class="text-xs text-sub mt-0.5">Ingresos totales · <span class="text-emerald-500 font-semibold">+18.4% este mes</span></div>
+            <div class="text-2xl font-extrabold text-main">$${Number(state.studioData?.revenue || 0).toFixed(2)}</div>
+            <div class="text-xs text-sub mt-0.5">Ingresos registrados</div>
             <div class="relative h-36 mt-3">
               <canvas id="revenueChartCanvas"></canvas>
             </div>
@@ -747,27 +958,27 @@
 
           <div class="grid grid-cols-2 gap-3">
             <div class="card-bg border rounded-2xl p-3.5">
-              <div class="text-xs text-sub">Vistas</div>
-              <div class="text-lg font-extrabold text-main mt-0.5">2.8M</div>
-              <div class="text-[11px] text-cyan-500 font-semibold mt-1">↗ +22% semana</div>
+              <div class="text-xs text-sub">Publicaciones</div>
+              <div class="text-lg font-extrabold text-main mt-0.5">${state.studioData?.posts ?? 0}</div>
+              <div class="text-[11px] text-sub font-semibold mt-1">En tu cuenta</div>
             </div>
             <div class="card-bg border rounded-2xl p-3.5">
               <div class="text-xs text-sub">Seguidores</div>
-              <div class="text-lg font-extrabold text-main mt-0.5">+12.6K</div>
-              <div class="text-[11px] text-violet-500 font-semibold mt-1">↗ +9.4% semana</div>
+              <div class="text-lg font-extrabold text-main mt-0.5">${state.studioData?.followers ?? 0}</div>
+              <div class="text-[11px] text-sub font-semibold mt-1">En tu cuenta</div>
             </div>
           </div>
 
           <div class="card-bg border rounded-3xl p-4">
-            <h2 class="font-bold text-sm text-main mb-2">Desglose de Monetización</h2>
+            <h2 class="font-bold text-sm text-main mb-2">Actividad de la cuenta</h2>
             <div class="flex items-center gap-4">
               <div class="relative w-24 h-24 shrink-0">
                 <canvas id="donutChartCanvas"></canvas>
               </div>
               <div class="flex-1 space-y-1.5 text-xs">
-                <div class="flex justify-between"><span class="flex items-center gap-1.5 text-main"><span class="w-2 h-2 rounded-full bg-violet-600"></span>Suscripciones</span><span class="font-bold">48%</span></div>
-                <div class="flex justify-between"><span class="flex items-center gap-1.5 text-main"><span class="w-2 h-2 rounded-full bg-cyan-500"></span>Regalos en Vivo</span><span class="font-bold">32%</span></div>
-                <div class="flex justify-between"><span class="flex items-center gap-1.5 text-main"><span class="w-2 h-2 rounded-full bg-indigo-500"></span>Marcas</span><span class="font-bold">20%</span></div>
+                <div class="flex justify-between"><span class="flex items-center gap-1.5 text-main"><span class="w-2 h-2 rounded-full bg-violet-600"></span>Me gusta</span><span class="font-bold">${state.studioData?.likes ?? 0}</span></div>
+                <div class="flex justify-between"><span class="flex items-center gap-1.5 text-main"><span class="w-2 h-2 rounded-full bg-cyan-500"></span>Ingresos</span><span class="font-bold">$${Number(state.studioData?.revenue || 0).toFixed(2)}</span></div>
+                <div class="flex justify-between"><span class="flex items-center gap-1.5 text-main"><span class="w-2 h-2 rounded-full bg-indigo-500"></span>Seguidores</span><span class="font-bold">${state.studioData?.followers ?? 0}</span></div>
               </div>
             </div>
           </div>
@@ -775,20 +986,15 @@
           <div class="card-bg border rounded-3xl p-4">
             <h2 class="font-bold text-sm text-main mb-2.5">Contenido Destacado</h2>
             <div class="space-y-2.5">
-              <div class="flex items-center gap-3">
-                <img src="${IMG.pavilion}" alt="Top" class="w-12 h-12 rounded-xl object-cover" />
-                <div class="flex-1">
-                  <div class="text-xs font-bold text-main">Diseño UI Futurista</div>
-                  <div class="text-[11px] text-sub">24.3K vistas</div>
+              ${recentPosts.length ? recentPosts.map(post => `
+                <div class="flex items-center gap-3">
+                  <img src="${post.image}" alt="" class="w-12 h-12 rounded-xl object-cover" />
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-bold text-main truncate">${escapeHtml(post.text)}</div>
+                    <div class="text-[11px] text-sub">${post.likes} Me gusta</div>
+                  </div>
                 </div>
-              </div>
-              <div class="flex items-center gap-3">
-                <img src="${IMG.house}" alt="Top" class="w-12 h-12 rounded-xl object-cover" />
-                <div class="flex-1">
-                  <div class="text-xs font-bold text-main">Flujo de Arquitectura</div>
-                  <div class="text-[11px] text-sub">18.6K vistas</div>
-                </div>
-              </div>
+              `).join("") : `<p class="text-xs text-sub">Tus publicaciones aparecerán aquí.</p>`}
             </div>
           </div>
         </div>
@@ -807,11 +1013,8 @@
       grad.addColorStop(0, "rgba(124, 58, 237, 0.28)");
       grad.addColorStop(1, "rgba(6, 182, 212, 0.0)");
 
-      const seriesMap = {
-        overview: [4200, 6100, 5200, 9400, 12800, 11300, 14820],
-        earnings: [3100, 4800, 6900, 8100, 10200, 13400, 14820],
-        audience: [8200, 9100, 8800, 11200, 12900, 13800, 15400]
-      };
+      const dailyRevenue = state.studioData?.revenueByDay || [0, 0, 0, 0, 0, 0, 0];
+      const seriesMap = { overview: dailyRevenue, earnings: dailyRevenue, audience: dailyRevenue };
 
       revChart = new Chart(ctx, {
         type: "line",
@@ -841,9 +1044,9 @@
       donutChart = new Chart(donEl.getContext("2d"), {
         type: "doughnut",
         data: {
-          labels: ["Suscripciones", "Regalos", "Marcas"],
+          labels: ["Me gusta", "Ingresos", "Seguidores"],
           datasets: [{
-            data: [48, 32, 20],
+            data: [state.studioData?.likes || 0, state.studioData?.revenue || 0, state.studioData?.followers || 0],
             backgroundColor: ["#7C3AED", "#06B6D4", "#6366F1"],
             borderWidth: 0
           }]
@@ -875,7 +1078,7 @@
               <h1 class="text-xl font-extrabold text-main">Mensajes</h1>
             </div>
             <div class="flex gap-2">
-              <button type="button" onclick="openChatModal('c1')" class="p-2 rounded-xl card-bg border text-violet-600"><i data-lucide="square-pen" class="w-4 h-4"></i></button>
+              <button type="button" onclick="openNewChatModal()" aria-label="Nuevo mensaje" class="p-2 rounded-xl card-bg border text-violet-600"><i data-lucide="square-pen" class="w-4 h-4"></i></button>
             </div>
           </div>
 
@@ -888,14 +1091,14 @@
             <div class="text-[11px] font-bold uppercase tracking-wider text-sub mb-2">En línea ahora</div>
             <div class="flex gap-3.5 overflow-x-auto no-scrollbar pb-1">
               ${state.chats.map(c => `
-                <button type="button" onclick="openChatModal('${c.id}')" class="flex flex-col items-center gap-1 shrink-0">
+                <button type="button" onclick="openChatModal('${escapeHtml(c.id)}')" class="flex flex-col items-center gap-1 shrink-0">
                   <div class="relative">
                     <div class="w-13 h-13 rounded-full ring-gradient">
-                      <img src="${c.avatar}" alt="${c.name}" class="w-12 h-12 rounded-full object-cover border-2 border-[var(--bg-app)]" />
+                      <img src="${c.avatar}" alt="${escapeHtml(c.name)}" class="w-12 h-12 rounded-full object-cover border-2 border-[var(--bg-app)]" />
                     </div>
                     ${c.online ? `<span class="w-3 h-3 rounded-full bg-emerald-500 border-2 border-[var(--bg-app)] absolute bottom-0 right-0"></span>` : ""}
                   </div>
-                  <span class="text-[11px] font-medium text-main">${c.name.split(" ")[0]}</span>
+                  <span class="text-[11px] font-medium text-main">${escapeHtml(c.name.split(" ")[0])}</span>
                 </button>
               `).join("")}
             </div>
@@ -903,15 +1106,15 @@
 
           <div class="space-y-2.5">
             ${filtered.map(c => `
-              <button type="button" onclick="openChatModal('${c.id}')" class="w-full text-left card-bg border rounded-2xl p-3 flex items-center gap-3 hover:opacity-95 transition">
+              <button type="button" onclick="openChatModal('${escapeHtml(c.id)}')" class="w-full text-left card-bg border rounded-2xl p-3 flex items-center gap-3 hover:opacity-95 transition">
                 <div class="relative shrink-0">
-                  <img src="${c.avatar}" alt="${c.name}" class="w-12 h-12 rounded-full object-cover" />
+                  <img src="${c.avatar}" alt="${escapeHtml(c.name)}" class="w-12 h-12 rounded-full object-cover" />
                   ${c.online ? `<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-[var(--bg-card)] absolute bottom-0 right-0"></span>` : ""}
                 </div>
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center justify-between">
                     <span class="font-bold text-sm text-main truncate">${escapeHtml(c.name)}</span>
-                    <span class="text-[11px] text-sub">${c.time}</span>
+                    <span class="text-[11px] text-sub">${escapeHtml(c.time || "")}</span>
                   </div>
                   <div class="flex items-center justify-between mt-0.5">
                     <span class="text-xs text-sub truncate">${c.isVoice ? "🎙️ " : ""}${escapeHtml(c.preview)}</span>
@@ -958,18 +1161,18 @@
               ${items.filter(i => i.section === sec).map(n => `
                 <div class="card-bg border rounded-2xl p-3 flex items-center gap-3">
                   <div class="relative shrink-0">
-                    <img src="${n.avatar}" alt="${n.user}" class="w-11 h-11 rounded-full object-cover" />
+                    <img src="${n.avatar}" alt="${escapeHtml(n.user)}" class="w-11 h-11 rounded-full object-cover" />
                     <span class="w-5 h-5 rounded-full ${n.badgeBg} text-white flex items-center justify-center absolute -bottom-0.5 -right-0.5 border-2 border-[var(--bg-card)]">
                       <i data-lucide="${n.badge}" class="w-2.5 h-2.5"></i>
                     </span>
                   </div>
                   <div class="flex-1 min-w-0 text-xs">
-                    <p class="text-main leading-snug"><span class="font-bold">${n.user}</span> ${n.text}</p>
-                    <span class="text-[11px] text-sub">${n.time}</span>
+                    <p class="text-main leading-snug"><span class="font-bold">${escapeHtml(n.user)}</span> ${escapeHtml(n.text)}</p>
+                    <span class="text-[11px] text-sub">${escapeHtml(n.time)}</span>
                   </div>
                   ${n.thumb ? `<img src="${n.thumb}" alt="Post" class="w-11 h-11 rounded-xl object-cover shrink-0" />` : ""}
                   ${typeof n.following === "boolean" ? `
-                    <button type="button" onclick="toggleNotifFollow('${n.id}')" aria-pressed="${n.following}" class="px-3 py-1.5 rounded-full text-[11px] font-semibold shrink-0 ${n.following ? "muted-bg text-main" : "bg-violet-600 text-white"}">
+                    <button type="button" onclick="toggleNotifFollow('${escapeHtml(n.id)}')" aria-pressed="${n.following}" class="px-3 py-1.5 rounded-full text-[11px] font-semibold shrink-0 ${n.following ? "muted-bg text-main" : "bg-violet-600 text-white"}">
                       ${n.following ? "Siguiendo" : "Seguir"}
                     </button>
                   ` : ""}
@@ -981,20 +1184,24 @@
       `;
     }
 
-    function toggleNotifFollow(id) {
+    async function toggleNotifFollow(id) {
       const n = state.notifications.find(x => x.id === id);
-      if (!n || typeof n.following !== "boolean") return;
-      n.following = !n.following;
-      persistState();
-      showToast(n.following ? `Ahora sigues a ${n.user}` : `Dejaste de seguir a ${n.user}`);
-      render();
+      if (!n || typeof n.following !== "boolean" || !n.actorId) return;
+      try {
+        const result = await nexusApi.post(`/users/${encodeURIComponent(n.actorId)}/follow`);
+        n.following = result.following;
+        showToast(n.following ? `Ahora sigues a ${n.user}` : `Dejaste de seguir a ${n.user}`);
+        render();
+      } catch (error) {
+        showToast(error.message);
+      }
     }
 
     function renderProfile() {
       const profileName = state.authUser?.name || "Aria Chen";
       const profileHandle = state.authUser?.email ? "@" + state.authUser.email.split("@")[0] : "@ariachen";
       const profileAvatar = state.authUser?.avatar || IMG.aria;
-      const profilePosts = state.posts.filter(p => p.author === profileName);
+      const profilePosts = state.posts.filter(p => p.userId === state.authUser?.id);
       const gridPosts = state.profileTab === "saved"
         ? state.posts.filter(p => p.saved)
         : state.profileTab === "reels"
@@ -1017,20 +1224,20 @@
             </div>
             <h1 class="font-extrabold text-lg text-main mt-2 flex items-center gap-1.5">${escapeHtml(profileName)} <i data-lucide="badge-check" class="w-4 h-4 text-sky-500"></i></h1>
             <p class="text-xs text-sub">${escapeHtml(profileHandle)}</p>
-            <p class="text-xs text-main mt-2 leading-relaxed">Arquitecta y Diseñadora Espacial | Tokio · Taipéi 📐✨<br/>Creando espacios donde la luz se une a la geometría.</p>
-            <button type="button" onclick="navigate('studio')" class="text-xs font-semibold text-violet-600 mt-1 flex items-center gap-1"><i data-lucide="link" class="w-3 h-3"></i> nexus.design/aria-chen (Ver Studio)</button>
+            <p class="text-xs text-main mt-2 leading-relaxed">Comparte tus ideas, conecta con otras personas y descubre contenido en NEXUS.</p>
+            <button type="button" onclick="navigate('studio')" class="text-xs font-semibold text-violet-600 mt-1 flex items-center gap-1"><i data-lucide="bar-chart-3" class="w-3 h-3"></i> Ver Creator Studio</button>
 
             <div class="grid grid-cols-3 text-center py-3.5 my-3 border-y border-[var(--border-card)]">
-              <div><div class="font-extrabold text-sm text-main">184</div><div class="text-[11px] text-sub">Posts</div></div>
-              <div><div class="font-extrabold text-sm text-main">${state.followingAria ? "32.5K" : "32.4K"}</div><div class="text-[11px] text-sub">Seguidores</div></div>
-              <div><div class="font-extrabold text-sm text-main">842</div><div class="text-[11px] text-sub">Siguiendo</div></div>
+              <div><div class="font-extrabold text-sm text-main">${state.profileStats?.posts ?? profilePosts.length}</div><div class="text-[11px] text-sub">Posts</div></div>
+              <div><div class="font-extrabold text-sm text-main">${state.profileStats?.followers ?? 0}</div><div class="text-[11px] text-sub">Seguidores</div></div>
+              <div><div class="font-extrabold text-sm text-main">${state.profileStats?.following ?? 0}</div><div class="text-[11px] text-sub">Siguiendo</div></div>
             </div>
 
             <div class="grid grid-cols-2 gap-2.5 mb-4">
-              <button type="button" onclick="state.followingAria=!state.followingAria; persistState(); render();" aria-pressed="${state.followingAria}" class="py-2.5 rounded-xl text-xs font-bold transition ${state.followingAria ? "muted-bg text-main" : "brand-gradient text-white shadow-md shadow-violet-500/20"}">
-                ${state.followingAria ? "Siguiendo" : "Seguir"}
+              <button type="button" disabled class="py-2.5 rounded-xl text-xs font-bold muted-bg text-sub cursor-default">
+                Tu perfil
               </button>
-              <button type="button" onclick="openChatModal('c3')" class="py-2.5 rounded-xl card-bg border text-xs font-bold text-main flex items-center justify-center gap-1.5">
+              <button type="button" onclick="navigate('messages')" class="py-2.5 rounded-xl card-bg border text-xs font-bold text-main flex items-center justify-center gap-1.5">
                 <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> Mensaje
               </button>
             </div>
@@ -1099,7 +1306,7 @@
               <div class="w-11 h-11 rounded-full muted-bg text-main flex items-center justify-center"><i data-lucide="video" class="w-4 h-4"></i></div>
               <span class="text-[10px] text-sub">Video</span>
             </button>
-            <button type="button" onclick="navigate('messages'); showToast('Llamada finalizada');" class="flex flex-col items-center gap-1">
+            <button type="button" onclick="endCall()" class="flex flex-col items-center gap-1">
               <div class="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center shadow-md shadow-red-500/30"><i data-lucide="phone-off" class="w-4 h-4"></i></div>
               <span class="text-[10px] text-sub">Colgar</span>
             </button>
@@ -1136,7 +1343,7 @@
             <button type="button" onclick="state.callMuted=!state.callMuted; render();" class="p-2.5 rounded-full ${state.callMuted ? "bg-white text-gray-900" : "hover:bg-white/10"}"><i data-lucide="${state.callMuted ? "mic-off" : "mic"}" class="w-5 h-5"></i></button>
             <button type="button" onclick="state.callVideoOff=!state.callVideoOff; render();" class="p-2.5 rounded-full ${state.callVideoOff ? "bg-white text-gray-900" : "hover:bg-white/10"}"><i data-lucide="${state.callVideoOff ? "video-off" : "video"}" class="w-5 h-5"></i></button>
             <button type="button" onclick="showToast('Compartiendo pantalla')" class="p-2.5 rounded-full hover:bg-white/10"><i data-lucide="monitor-up" class="w-5 h-5"></i></button>
-            <button type="button" onclick="navigate('messages'); showToast('Videollamada finalizada');" class="px-4 py-2.5 rounded-full bg-red-500 text-white"><i data-lucide="phone-off" class="w-5 h-5"></i></button>
+            <button type="button" onclick="endCall()" class="px-4 py-2.5 rounded-full bg-red-500 text-white"><i data-lucide="phone-off" class="w-5 h-5"></i></button>
           </div>
         </div>
       `;
@@ -1255,7 +1462,8 @@
       `;
     }
 
-    function cyclePrivacy(type) {
+    async function cyclePrivacy(type) {
+      const previous = type === "messages" ? state.privacyMessages : state.privacyStories;
       if (type === "messages") {
         const options = ["Todos", "Amigos y conexiones", "Solo yo"];
         const index = options.indexOf(state.privacyMessages);
@@ -1265,47 +1473,44 @@
         const index = options.indexOf(state.privacyStories);
         state.privacyStories = options[(index + 1) % options.length];
       }
-      persistState();
-      render();
+      const key = type === "messages" ? "privacyMessages" : "privacyStories";
+      try {
+        await nexusApi.patch("/preferences", { [key]: state[key] });
+        persistState();
+        render();
+      } catch (error) {
+        state[key] = previous;
+        showToast(error.message);
+        render();
+      }
     }
 
-    function toggleTwoFactor() {
+    async function toggleTwoFactor() {
       state.twoFactorEnabled = !state.twoFactorEnabled;
-      persistState();
-      showToast(state.twoFactorEnabled
-        ? "Preferencia 2FA activada (demostración local)"
-        : "Preferencia 2FA desactivada");
-      render();
+      try {
+        const result = await nexusApi.patch("/preferences", { twoFactorEnabled: state.twoFactorEnabled });
+        Object.assign(state, result.preferences);
+        persistState();
+        showToast(state.twoFactorEnabled ? "Preferencia 2FA activada" : "Preferencia 2FA desactivada");
+        render();
+      } catch (error) {
+        state.twoFactorEnabled = !state.twoFactorEnabled;
+        showToast(error.message);
+      }
     }
 
-    function loadDemoAccounts() {
-      const serialized = localStorage.getItem("nexus_demo_accounts");
-      if (!serialized) return [];
-      const accounts = JSON.parse(serialized);
-      if (!Array.isArray(accounts)) {
-        throw new Error("No se pudieron leer las cuentas locales.");
+    async function toggleAiModeration() {
+      state.aiModeration = !state.aiModeration;
+      try {
+        const result = await nexusApi.patch("/preferences", { aiModeration: state.aiModeration });
+        Object.assign(state, result.preferences);
+        persistState();
+        showToast(state.aiModeration ? "Moderación IA activada" : "Moderación IA desactivada");
+        render();
+      } catch (error) {
+        state.aiModeration = !state.aiModeration;
+        showToast(error.message);
       }
-      return accounts;
-    }
-
-    async function derivePasswordVerifier(password, salt) {
-      if (!window.crypto?.subtle) {
-        throw new Error("Este navegador no permite crear sesiones locales seguras. Abre la app desde localhost o HTTPS.");
-      }
-      const key = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(password),
-        "PBKDF2",
-        false,
-        ["deriveBits"]
-      );
-      const bits = await crypto.subtle.deriveBits({
-        name: "PBKDF2",
-        salt,
-        iterations: 120000,
-        hash: "SHA-256"
-      }, key, 256);
-      return Array.from(new Uint8Array(bits), byte => byte.toString(16).padStart(2, "0")).join("");
     }
 
     function setAuthView(view) {
@@ -1315,18 +1520,20 @@
       render();
     }
 
-    function completeDemoSignIn(account) {
-      state.authUser = {
-        name: account.name,
-        email: account.email,
-        avatar: IMG.aria
-      };
+    async function completeSignIn(user) {
       state.authError = "";
       state.authDraft = { name: "", email: "" };
-      state.screen = "feed";
-      persistState();
-      render();
-      showToast(`Bienvenido${account.name ? `, ${account.name}` : ""}`);
+      try {
+        await loadRemoteData();
+        state.screen = "feed";
+        persistState();
+        render();
+        showToast(`Bienvenido${user.name ? `, ${user.name}` : ""}`);
+      } catch (error) {
+        state.authUser = null;
+        state.authError = error.message || "No se pudieron cargar los datos de tu cuenta.";
+        render();
+      }
     }
 
     async function registerAccount(event) {
@@ -1353,22 +1560,11 @@
       }
 
       try {
-        const accounts = loadDemoAccounts();
-        if (accounts.some(account => account.email === email)) {
-          state.authError = "Ya existe una cuenta local con ese correo.";
-          render();
-          return;
-        }
-        const salt = crypto.getRandomValues(new Uint8Array(16));
-        const saltHex = Array.from(salt, byte => byte.toString(16).padStart(2, "0")).join("");
-        const verifier = await derivePasswordVerifier(password, salt);
-        const account = { name, email, salt: saltHex, verifier };
-        localStorage.setItem("nexus_demo_accounts", JSON.stringify([...accounts, account]));
+        const result = await nexusApi.register({ name, email, password });
         event.target.reset();
-        completeDemoSignIn(account);
+        await completeSignIn(result.user);
       } catch (error) {
-        console.error("No se pudo crear la cuenta local:", error);
-        state.authError = error.message || "No se pudo crear la cuenta local.";
+        state.authError = error.message || "No se pudo crear la cuenta.";
         render();
       }
     }
@@ -1379,37 +1575,32 @@
       const password = document.getElementById("loginPassword").value;
       state.authDraft = { name: "", email };
       try {
-        const account = loadDemoAccounts().find(item => item.email === email);
-        if (!account) {
-          state.authError = "No encontramos una cuenta local con ese correo.";
-          render();
-          return;
-        }
-        const salt = Uint8Array.from(account.salt.match(/.{2}/g), byte => parseInt(byte, 16));
-        const verifier = await derivePasswordVerifier(password, salt);
-        if (verifier !== account.verifier) {
-          state.authError = "El correo o la contraseña no son correctos.";
-          render();
-          return;
-        }
+        const result = await nexusApi.login({ email, password });
         event.target.reset();
-        completeDemoSignIn(account);
+        await completeSignIn(result.user);
       } catch (error) {
-        console.error("No se pudo iniciar sesión:", error);
         state.authError = error.message || "No se pudo iniciar sesión.";
         render();
       }
     }
 
-    function signOut() {
+    async function signOut() {
+      try {
+        await nexusApi.logout();
+      } catch (error) {
+        showToast(error.message || "No se pudo cerrar la sesión.");
+        return;
+      }
       state.authUser = null;
+      state.profileStats = null;
+      state.studioData = null;
       state.authView = "login";
       state.authError = "";
       state.authDraft = { name: "", email: "" };
       state.screen = "feed";
       persistState();
       render();
-      showToast("Sesión local cerrada");
+      showToast("Sesión cerrada");
     }
 
     function renderAuth() {
@@ -1445,7 +1636,7 @@
                 </label>
                 <label class="flex items-start gap-2 text-[11px] leading-relaxed text-sub">
                   <input type="checkbox" required class="mt-0.5 accent-violet-600" />
-                  <span>Acepto que esta es una cuenta de demostración almacenada únicamente en este navegador.</span>
+                  <span>Acepto crear una cuenta NEXUS y que mis datos se guarden en el servidor.</span>
                 </label>
               ` : ""}
               ${state.authError ? `<p role="alert" class="text-xs text-rose-500">${escapeHtml(state.authError)}</p>` : ""}
@@ -1461,7 +1652,7 @@
               </button>
             </p>
             <p class="mt-4 text-[10px] leading-relaxed text-sub text-center">
-              Demostración local: no hay servidor, recuperación de contraseña ni autenticación entre dispositivos.
+              Tu cuenta se guarda en el servidor NEXUS. No compartas tu contraseña.
             </p>
           </div>
         </section>
@@ -1469,10 +1660,9 @@
     }
 
     function resetAppData() {
-      if (!confirm("¿Restablecer todos los datos locales de NEXUS?")) return;
+      if (!confirm("¿Borrar los datos temporales y borradores de este navegador? Tus preferencias, cuenta y contenido del servidor se conservarán.")) return;
       localStorage.removeItem("nexus_app_state");
       localStorage.removeItem("nexus_dark");
-      localStorage.removeItem("nexus_demo_accounts");
       location.reload();
     }
 
@@ -1489,7 +1679,7 @@
             <div class="p-3.5 text-xs font-bold text-main">Cuenta y Seguridad</div>
             <div class="p-3.5 flex items-center justify-between text-xs">
               <span class="min-w-0">
-                <span class="block font-semibold text-main">${escapeHtml(state.authUser?.name || "Cuenta local")}</span>
+                <span class="block font-semibold text-main">${escapeHtml(state.authUser?.name || "Cuenta")}</span>
                 <span class="block text-sub truncate">${escapeHtml(state.authUser?.email || "")}</span>
               </span>
               <button type="button" onclick="signOut()" class="ml-3 px-3 py-1.5 rounded-full muted-bg text-xs font-semibold text-main">Cerrar sesión</button>
@@ -1508,7 +1698,7 @@
             <div class="p-3.5 text-xs font-bold text-main">Controles de Privacidad</div>
             <div class="p-3.5 flex items-center justify-between text-xs">
               <span class="flex items-center gap-2.5 text-main"><i data-lucide="shield-check" class="w-4 h-4 text-violet-600"></i> Filtro de Moderación IA</span>
-              <button type="button" onclick="state.aiModeration=!state.aiModeration; showToast(state.aiModeration ? 'Moderación IA activada' : 'Moderación IA desactivada'); render();" class="w-11 h-6 rounded-full transition p-0.5 ${state.aiModeration ? "bg-violet-600" : "bg-gray-300 dark:bg-gray-700"}">
+              <button type="button" onclick="toggleAiModeration()" aria-pressed="${state.aiModeration}" class="w-11 h-6 rounded-full transition p-0.5 ${state.aiModeration ? "bg-violet-600" : "bg-gray-300 dark:bg-gray-700"}">
                 <div class="w-5 h-5 rounded-full bg-white transition transform ${state.aiModeration ? "translate-x-5" : "translate-x-0"}"></div>
               </button>
             </div>
@@ -1541,7 +1731,7 @@
           </div>
 
           <button type="button" onclick="resetAppData()" class="w-full py-3 rounded-2xl border border-rose-500/30 text-xs font-bold text-rose-500">
-            Restablecer datos locales
+            Borrar borradores locales
           </button>
         </div>
       `;
@@ -1553,6 +1743,10 @@
         if (callTimerId) {
           clearInterval(callTimerId);
           callTimerId = null;
+        }
+        if (livePollId) {
+          clearInterval(livePollId);
+          livePollId = null;
         }
         document.getElementById("bottomNavWrapper").style.display = "none";
         document.getElementById("modalOverlay").classList.add("hidden");
@@ -1613,12 +1807,24 @@
       btn.addEventListener("click", () => navigate(btn.dataset.nav));
     });
 
-    try {
-      if (localStorage.getItem("nexus_dark") === "1") {
-        state.darkMode = true;
-        document.documentElement.classList.add("dark");
+    async function initializeApp() {
+      try {
+        const result = await nexusApi.get("/auth/me");
+        await loadRemoteData();
+        state.authUser = { ...result.user, avatar: mapAsset(result.user.avatar) };
+      } catch (error) {
+        state.authUser = null;
+        if (error.status !== 401) {
+          state.authError = error.message || "No se pudo conectar con el servidor.";
+        }
       }
-    } catch (e) {}
+      if (state.screen === "voice-call" || state.screen === "video-call") state.screen = "feed";
+      document.documentElement.classList.toggle("dark", Boolean(state.darkMode));
+      render();
+      if (state.authUser && state.screen === "live") refreshLiveRoom();
+      if (state.authUser && state.screen === "studio") loadStudioData();
+      if (state.authUser && state.screen === "notifications") markNotificationsRead();
+    }
 
-    window.onload = render;
+    window.addEventListener("load", initializeApp, { once: true });
   
