@@ -1,0 +1,67 @@
+    :root {
+      --bg-app: #F7F8FA;
+      --bg-card: #FFFFFF;
+      --bg-muted: #F1F3F6;
+      --border-card: #EAECF0;
+      --text-main: #111827;
+      --text-muted: #6B7280;
+      --glass-bg: rgba(255, 255, 255, 0.86);
+      --glass-border: rgba(234, 236, 240, 0.9);
+    }
+    html.dark {
+      --bg-app: #0B0D14;
+      --bg-card: #141824;
+      --bg-muted: #1E2333;
+      --border-card: #242A3D;
+      --text-main: #F9FAFB;
+      --text-muted: #9CA3AF;
+      --glass-bg: rgba(20, 24, 36, 0.86);
+      --glass-border: rgba(45, 52, 74, 0.9);
+    }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-app);
+      color: var(--text-main);
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+    .app-bg { background-color: var(--bg-app); }
+    .card-bg { background-color: var(--bg-card); border-color: var(--border-card); }
+    .muted-bg { background-color: var(--bg-muted); }
+    .text-main { color: var(--text-main); }
+    .text-sub { color: var(--text-muted); }
+    .glass-nav {
+      background: var(--glass-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 10px 30px rgba(17, 24, 39, 0.08);
+    }
+    .brand-gradient {
+      background: linear-gradient(135deg, #7C3AED 0%, #06B6D4 100%);
+    }
+    .brand-text-gradient {
+      background: linear-gradient(135deg, #7C3AED 0%, #06B6D4 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .ring-gradient {
+      background: linear-gradient(135deg, #7C3AED 0%, #06B6D4 100%);
+      padding: 2.5px;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes floatUp {
+      0% { transform: translateY(0) scale(0.9); opacity: 1; }
+      100% { transform: translateY(-90px) scale(1.25); opacity: 0; }
+    }
+    .animate-float-up {
+      animation: floatUp 1.3s ease-out forwards;
+    }
+    @keyframes pulseRing {
+      0%, 100% { transform: scale(1); opacity: 0.7; }
+      50% { transform: scale(1.06); opacity: 1; }
+    }
+    .animate-pulse-ring {
+      animation: pulseRing 2.2s ease-in-out infinite;
+    }
+  

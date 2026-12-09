@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NEXUS — Red Social Pro</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="min-h-screen antialiased selection:bg-violet-500/20">
+  <div class="min-h-screen flex flex-col items-start justify-center lg:py-6 lg:px-6 max-w-6xl mx-auto">
+
+    <!-- Mobile / App Viewport -->
+    <div class="w-full max-w-[430px] mx-auto lg:mx-0 min-h-screen lg:min-h-[844px] lg:h-[844px] app-bg lg:rounded-[40px] lg:border-[6px] lg:border-gray-900/90 dark:lg:border-gray-800 lg:shadow-2xl relative flex flex-col overflow-hidden">
+
+      <!-- Main Scrollable Screen Container -->
+      <main id="screenRoot" class="flex-1 overflow-y-auto no-scrollbar relative pb-24"></main>
+
+      <!-- Floating Frosted-Glass Bottom Navigation Bar -->
+      <div id="bottomNavWrapper" class="absolute bottom-4 left-4 right-4 z-30 pointer-events-none">
+        <nav class="glass-nav rounded-[28px] px-4 py-2.5 flex items-center justify-around pointer-events-auto">
+          <button type="button" data-nav="feed" class="nav-btn p-2 rounded-2xl transition flex flex-col items-center">
+            <i data-lucide="home" class="w-5 h-5"></i>
+          </button>
+          <button type="button" data-nav="explore" class="nav-btn p-2 rounded-2xl transition flex flex-col items-center">
+            <i data-lucide="search" class="w-5 h-5"></i>
+          </button>
+          <button type="button" data-nav="create" class="nav-btn p-2 rounded-2xl transition flex flex-col items-center">
+            <div class="w-8 h-8 rounded-xl border-2 border-current flex items-center justify-center">
+              <i data-lucide="plus" class="w-4 h-4"></i>
+            </div>
+          </button>
+          <button type="button" data-nav="live" class="nav-btn p-2 rounded-2xl transition flex flex-col items-center relative">
+            <i data-lucide="users" class="w-5 h-5"></i>
+            <span class="w-1.5 h-1.5 rounded-full bg-red-500 absolute top-1.5 right-1.5"></span>
+          </button>
+          <button type="button" data-nav="profile" class="nav-btn p-2 rounded-2xl transition flex flex-col items-center">
+            <i data-lucide="user" class="w-5 h-5"></i>
+          </button>
+        </nav>
+      </div>
+
+      <!-- In-Page Toast -->
+      <div id="toastEl" class="pointer-events-none opacity-0 transition-all duration-300 absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-gray-900 text-white text-xs font-medium shadow-lg whitespace-nowrap"></div>
+
+      <!-- In-Page Modal Overlay (Comments / Active 1-on-1 Chat / Story) -->
+      <div id="modalOverlay" class="hidden absolute inset-0 z-40 bg-black/40 backdrop-blur-xs flex items-end justify-center">
+        <div id="modalCard" class="w-full card-bg border-t rounded-t-3xl p-5 max-h-[82%] flex flex-col shadow-2xl"></div>
+      </div>
+
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
