@@ -1,19 +1,25 @@
 DO $$
+DECLARE
+  table_name text;
 BEGIN
-  IF to_regclass('public.notifications') IS NOT NULL
-     AND NOT EXISTS (
-       SELECT 1
-       FROM information_schema.columns
-       WHERE table_schema = 'public'
-         AND table_name = 'notifications'
-         AND column_name = 'recipient_id'
-     ) THEN
-    IF to_regclass('nexus_legacy.notifications') IS NOT NULL THEN
-      RAISE EXCEPTION 'La tabla notifications existente no tiene recipient_id y nexus_legacy.notifications ya existe; conserva o renombra esa tabla antes de desplegar.';
+  CREATE SCHEMA IF NOT EXISTS nexus_legacy;
+
+  FOREACH table_name IN ARRAY ARRAY['notifications', 'messages']
+  LOOP
+    IF to_regclass(format('public.%I', table_name)) IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND information_schema.columns.table_name = table_name
+           AND column_name = 'recipient_id'
+       ) THEN
+      IF to_regclass(format('nexus_legacy.%I', table_name)) IS NOT NULL THEN
+        RAISE EXCEPTION 'La tabla public.% ya es incompatible y nexus_legacy.% ya existe; conserva o renombra esa tabla antes de desplegar.', table_name, table_name;
+      END IF;
+      EXECUTE format('ALTER TABLE public.%I SET SCHEMA nexus_legacy', table_name);
     END IF;
-    CREATE SCHEMA IF NOT EXISTS nexus_legacy;
-    ALTER TABLE public.notifications SET SCHEMA nexus_legacy;
-  END IF;
+  END LOOP;
 END;
 $$;
 
