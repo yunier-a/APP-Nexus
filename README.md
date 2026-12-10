@@ -11,6 +11,7 @@ The Express API and PostgreSQL schema live in this directory. The web service al
 
 The frontend is served by the API process. To test it, use this server rather than a `file://` URL or a static-only server.
 The former browser-only demo accounts are not migrated to PostgreSQL; create a new account through the app after starting the API.
+If the database already contains an incompatible `notifications` table, startup preserves it under the `nexus_legacy` schema and creates the NEXUS table. The legacy table is not deleted.
 
 ## Render deployment
 
