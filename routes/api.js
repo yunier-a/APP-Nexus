@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { pool } from "../db.js";
@@ -95,7 +95,7 @@ api.post("/auth/register", async (request, response) => {
   const passwordHash = await bcrypt.hash(password, 12);
   const user = await pool.query(
     "INSERT INTO users (id, name, email, password_hash) VALUES ($1, $2, $3, $4) RETURNING id, name, email, preferences",
-    [id(), name, email, passwordHash]
+    [randomUUID(), name, email, passwordHash]
   ).catch(error => {
     if (error.code === "23505") return null;
     throw error;
