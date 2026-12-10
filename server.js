@@ -9,6 +9,7 @@ import { api } from "./routes/api.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(here, "..");
+const frontendRoot = path.join(projectRoot, "frontend");
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 
@@ -28,7 +29,7 @@ app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 app.use("/api", api);
 
-app.get("/", (request, response) => response.sendFile(path.join(projectRoot, "index.html")));
+app.get("/", (request, response) => response.sendFile(path.join(frontendRoot, "index.html")));
 app.use((request, response, next) => {
   if (/^\/(?:backend|node_modules)(?:\/|$)/i.test(request.path) || request.path === "/nexus_red_social_pro.html") {
     response.sendStatus(404);
@@ -36,7 +37,7 @@ app.use((request, response, next) => {
   }
   next();
 });
-app.use(express.static(projectRoot, {
+app.use(express.static(frontendRoot, {
   dotfiles: "deny",
   index: false,
   fallthrough: true,

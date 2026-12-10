@@ -1,6 +1,6 @@
 # NEXUS backend (Render)
 
-The Express API and PostgreSQL schema live in this directory. The web service also serves the static frontend from the project root, so the browser and `/api` share one origin and session cookies do not need CORS.
+The Express API and PostgreSQL schema live in this directory. The web service also serves the static frontend from the `frontend` directory, so the browser and `/api` share one origin and session cookies do not need CORS.
 
 ## Local setup
 
@@ -11,7 +11,7 @@ The Express API and PostgreSQL schema live in this directory. The web service al
 
 The frontend is served by the API process. To test it, use this server rather than a `file://` URL or a static-only server.
 The former browser-only demo accounts are not migrated to PostgreSQL; create a new account through the app after starting the API.
-If the database already contains an incompatible `notifications` table, startup preserves it under the `nexus_legacy` schema and creates the NEXUS table. The legacy table is not deleted.
+If the database already contains `notifications` or `messages` tables without the `recipient_id` column, startup preserves the incompatible tables under the `nexus_legacy` schema and creates the NEXUS tables. Legacy tables are not deleted.
 
 ## Render deployment
 
