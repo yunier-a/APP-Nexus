@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS users (
-  id text PRIMARY KEY,
+  id uuid PRIMARY KEY,
   name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
   email text NOT NULL UNIQUE,
   password_hash text NOT NULL,
@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS sessions (
   id text PRIMARY KEY,
-  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   token_hash text NOT NULL UNIQUE,
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS posts (
   id text PRIMARY KEY,
-  user_id text REFERENCES users(id) ON DELETE SET NULL,
+  user_id uuid REFERENCES users(id) ON DELETE SET NULL,
   author_name text NOT NULL,
   author_handle text NOT NULL,
   author_avatar_key text NOT NULL DEFAULT 'aria',
@@ -38,14 +38,14 @@ CREATE INDEX IF NOT EXISTS posts_user_id_idx ON posts(user_id);
 
 CREATE TABLE IF NOT EXISTS post_likes (
   post_id text NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY(post_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS post_saves (
   post_id text NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY(post_id, user_id)
 );
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS post_saves (
 CREATE TABLE IF NOT EXISTS comments (
   id text PRIMARY KEY,
   post_id text NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  user_id text REFERENCES users(id) ON DELETE SET NULL,
+  user_id uuid REFERENCES users(id) ON DELETE SET NULL,
   author_name text NOT NULL,
   body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 500),
   created_at timestamptz NOT NULL DEFAULT now()
@@ -61,8 +61,8 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE INDEX IF NOT EXISTS comments_post_created_idx ON comments(post_id, created_at);
 
 CREATE TABLE IF NOT EXISTS follows (
-  follower_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  followed_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  follower_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  followed_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY(follower_id, followed_id),
   CHECK (follower_id <> followed_id)
@@ -70,8 +70,8 @@ CREATE TABLE IF NOT EXISTS follows (
 
 CREATE TABLE IF NOT EXISTS notifications (
   id text PRIMARY KEY,
-  recipient_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  actor_id text REFERENCES users(id) ON DELETE SET NULL,
+  recipient_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  actor_id uuid REFERENCES users(id) ON DELETE SET NULL,
   actor_name text NOT NULL,
   type text NOT NULL CHECK (type IN ('likes', 'mentions', 'follows', 'earnings', 'comments', 'messages')),
   body text NOT NULL,
@@ -83,8 +83,8 @@ CREATE INDEX IF NOT EXISTS notifications_recipient_created_idx ON notifications(
 
 CREATE TABLE IF NOT EXISTS messages (
   id text PRIMARY KEY,
-  sender_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  recipient_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sender_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
   created_at timestamptz NOT NULL DEFAULT now(),
   read_at timestamptz,
@@ -95,7 +95,7 @@ CREATE INDEX IF NOT EXISTS messages_recipient_unread_idx ON messages(recipient_i
 
 CREATE TABLE IF NOT EXISTS live_rooms (
   id text PRIMARY KEY,
-  host_id text REFERENCES users(id) ON DELETE SET NULL,
+  host_id uuid REFERENCES users(id) ON DELETE SET NULL,
   title text NOT NULL DEFAULT 'Tech & Design Hub',
   gifts_sent integer NOT NULL DEFAULT 0 CHECK (gifts_sent >= 0),
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -105,7 +105,7 @@ INSERT INTO live_rooms (id, title) VALUES ('main', 'Tech & Design Hub') ON CONFL
 CREATE TABLE IF NOT EXISTS live_messages (
   id text PRIMARY KEY,
   room_id text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
-  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 240),
   created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -113,15 +113,15 @@ CREATE INDEX IF NOT EXISTS live_messages_room_created_idx ON live_messages(room_
 
 CREATE TABLE IF NOT EXISTS live_stage_members (
   room_id text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
-  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   joined_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY(room_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS call_logs (
   id text PRIMARY KEY,
-  caller_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  recipient_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  caller_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   call_type text NOT NULL CHECK (call_type IN ('voice-call', 'video-call')),
   started_at timestamptz NOT NULL DEFAULT now(),
   ended_at timestamptz
