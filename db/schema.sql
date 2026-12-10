@@ -1,3 +1,22 @@
+DO $$
+BEGIN
+  IF to_regclass('public.notifications') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'notifications'
+         AND column_name = 'recipient_id'
+     ) THEN
+    IF to_regclass('nexus_legacy.notifications') IS NOT NULL THEN
+      RAISE EXCEPTION 'La tabla notifications existente no tiene recipient_id y nexus_legacy.notifications ya existe; conserva o renombra esa tabla antes de desplegar.';
+    END IF;
+    CREATE SCHEMA IF NOT EXISTS nexus_legacy;
+    ALTER TABLE public.notifications SET SCHEMA nexus_legacy;
+  END IF;
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS users (
   id uuid PRIMARY KEY,
   name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
